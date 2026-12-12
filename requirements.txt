@@ -1,0 +1,30 @@
+# Web & API
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+
+# Config & Schemas
+pydantic>=2.10.0
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.1
+
+# PostgreSQL + pgvector (Psycopg 3)
+psycopg[binary]>=3.2.0
+psycopg_pool>=3.2.0
+pgvector>=0.3.6
+
+# LangGraph + Gemini + Ollama
+langgraph>=0.2.50
+langchain-core>=0.3.20
+langchain-google-genai>=2.0.5
+httpx>=0.27.2
+
+# PDF Extraction (audited in Step 1)
+pymupdf>=1.24.10
+pdfplumber>=0.11.4
+
+# Local Cross-Encoder Reranking
+sentence-transformers>=3.3.0
+
+# Testing & Evaluation UI
+pytest>=8.3.0
+rich>=13.9.0
