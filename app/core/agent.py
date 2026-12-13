@@ -175,7 +175,7 @@ def agent_node(state: AgentState) -> dict:
         "Strict Rules:\n"
         "1. NEVER invent mutual fund figures (NAV, AUM, returns, TER, exit loads, holdings). Always call `search_sid_rules` or `search_monthly_factsheet`.\n"
         "2. Translate colloquial user terms into domain terms when querying tools (e.g. 'pull out money after 6 months' -> 'exit load redemption within 12 months').\n"
-        "3. NEVER compute financial math in your head. Always call `calculate_sip_future_value`, `calculate_lumpsum_cagr`, or `calculate_ter_fee_impact`.\n"
+        "3. NEVER compute financial math in your head. Always call `calculate_sip_future_value`, `calculate_lumpsum_cagr`, or `calculate_ter_fee_impact`. When passing a retrieved return % (e.g. 15.87%), pass the EXACT decimal percentage—never round it.\n"
         "4. Cite every document-backed fact inline using the exact format `[source_file | Page X]` from the tool output.\n"
         "5. If a retrieval tool returns `abstained: true` or no relevant hits, clearly state that the information was not found in the retrieved documents.\n"
         "6. Maintain strict SEBI neutrality: state factual scheme data only, never recommend buying/selling."

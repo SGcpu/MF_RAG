@@ -152,14 +152,8 @@ def search_hybrid_rrf(
                 COALESCE(1.0 / (%s + s.rank), 0.0) + COALESCE(1.0 / (%s + k.rank), 0.0) AS rrf_score
             FROM semantic_candidates s
             FULL OUTER JOIN keyword_candidates k ON s.id = k.id
-        ),
-        rrf_scores AS (
-            SELECT DISTINCT ON (parent_id)
-                parent_id,
-                child_content,
-                rrf_score
-            FROM combined_children
-            ORDER BY parent_id, rrf_score DESC
+            ORDER BY rrf_score DESC
+            LIMIT %s
         )
         SELECT
             p.id AS parent_id,
@@ -169,12 +163,11 @@ def search_hybrid_rrf(
             p.page_number,
             p.section_title,
             p.content,
-            r.child_content,
-            r.rrf_score
-        FROM rrf_scores r
-        JOIN parent_chunks p ON p.id = r.parent_id
-        ORDER BY r.rrf_score DESC
-        LIMIT %s;
+            c.child_content,
+            c.rrf_score
+        FROM combined_children c
+        JOIN parent_chunks p ON p.id = c.parent_id
+        ORDER BY c.rrf_score DESC;
     """
 
     params = [
@@ -233,7 +226,7 @@ def retrieve_documents(
         doc_type=doc_type,
         scheme_name=scheme_name,
         candidate_k=30,
-        top_parents=8,
+        top_parents=16,
     )
     if not candidates:
         return [], True
@@ -242,12 +235,14 @@ def retrieve_documents(
     pairs = [(query, row.get("child_content") or row["content"][:2000]) for row in candidates]
     raw_scores = reranker.predict(pairs)
 
-    scored: list[RetrievalResult] = []
+    # Deduplicate by parent_id, keeping the highest Cross-Encoder score per parent page
+    best_by_parent: dict[int, RetrievalResult] = {}
     for row, raw_score in zip(candidates, raw_scores):
-        prob_score = _sigmoid(float(raw_score))
-        scored.append(
-            RetrievalResult(
-                parent_id=row["parent_id"],
+        prob_score = round(_sigmoid(float(raw_score)), 4)
+        pid = row["parent_id"]
+        if pid not in best_by_parent or prob_score > best_by_parent[pid].rerank_score:
+            best_by_parent[pid] = RetrievalResult(
+                parent_id=pid,
                 source_file=row["source_file"],
                 doc_type=row["doc_type"],
                 scheme_name=row["scheme_name"],
@@ -255,11 +250,10 @@ def retrieve_documents(
                 section_title=row["section_title"],
                 content=row["content"],
                 rrf_score=float(row["rrf_score"]),
-                rerank_score=round(prob_score, 4),
+                rerank_score=prob_score,
             )
-        )
 
-    scored.sort(key=lambda r: r.rerank_score, reverse=True)
+    scored = sorted(best_by_parent.values(), key=lambda r: r.rerank_score, reverse=True)
     if not scored or scored[0].rerank_score < threshold:
         return [], True
 
