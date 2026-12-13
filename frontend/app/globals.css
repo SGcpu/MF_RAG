@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+:root {
+  --axis-burgundy: #97144d;
+  --axis-burgundy-dark: #750d3a;
+  --axis-burgundy-light: #ae285d;
+  --axis-burgundy-soft: #fdf2f6;
+  --axis-canvas: #f6f7fa;
+  --axis-surface: #ffffff;
+  --axis-ink: #171923;
+  --axis-muted: #5e6472;
+  --axis-border: #e5e7eb;
+}
+
+@theme inline {
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+body {
+  background-color: var(--axis-canvas);
+  color: var(--axis-ink);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* Financial Markdown Styling */
+.mf-prose {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: #1f2937;
+}
+
+.mf-prose p {
+  margin-bottom: 0.65rem;
+}
+
+.mf-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.mf-prose ul,
+.mf-prose ol {
+  margin: 0.5rem 0 0.75rem 1.25rem;
+}
+
+.mf-prose ul {
+  list-style-type: disc;
+}
+
+.mf-prose ol {
+  list-style-type: decimal;
+}
+
+.mf-prose li {
+  margin-bottom: 0.3rem;
+}
+
+.mf-prose strong {
+  color: #111827;
+  font-weight: 600;
+}
+
+.mf-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid #e5e7eb;
+  border-radius: 0.5rem;
+  overflow: hidden;
+}
+
+.mf-prose thead th {
+  background-color: #fdf2f6;
+  color: #750d3a;
+  font-weight: 600;
+  text-align: left;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid #f3c6d7;
+}
+
+.mf-prose tbody td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.mf-prose tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.mf-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  background-color: #fdf2f6;
+  color: #97144d;
+  padding: 0.12rem 0.35rem;
+  border-radius: 0.25rem;
+}
