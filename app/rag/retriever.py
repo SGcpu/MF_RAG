@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from functools import lru_cache
 from typing import Literal
 
@@ -11,10 +12,13 @@ from rich.table import Table
 from sentence_transformers import CrossEncoder
 
 from app.config import get_settings
+from app.core.observability import get_logger, get_tracer
 from app.db import close_pool, get_db_conn
 from app.schemas.rag import DocType, RetrievalResult
 
 console = Console()
+logger = get_logger(__name__)
+tracer = get_tracer(__name__)
 
 
 @lru_cache
@@ -94,13 +98,22 @@ def search_vector_only(
     """
     params = [query_vec, *filter_params, query_vec, limit]
 
-    with get_db_conn() as conn:
-        with conn.transaction():
-            with conn.cursor() as cur:
-                if has_filters:
-                    cur.execute("SET LOCAL hnsw.iterative_scan = relaxed_order;")
-                cur.execute(sql, params)
-                return list(cur.fetchall())
+    with tracer.start_as_current_span("postgres_hybrid_rrf") as span:
+        span.set_attribute("doc_type", doc_type or "ALL")
+        span.set_attribute("scheme_name", scheme_name or "ALL")
+        t0 = time.perf_counter()
+        with get_db_conn() as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    if has_filters:
+                        cur.execute("SET LOCAL hnsw.iterative_scan = relaxed_order;")
+                    cur.execute(sql, params)
+                    rows = list(cur.fetchall())
+        rrf_ms = round((time.perf_counter() - t0) * 1000, 2)
+        span.set_attribute("rrf_ms", rrf_ms)
+        span.set_attribute("candidate_count", len(rows))
+        logger.info("postgres_hybrid_rrf", doc_type=doc_type, scheme_name=scheme_name, candidate_count=len(rows), duration_ms=rrf_ms)
+        return rows
 
 
 def search_hybrid_rrf(
@@ -185,13 +198,22 @@ def search_hybrid_rrf(
         top_parents,
     ]
 
-    with get_db_conn() as conn:
-        with conn.transaction():
-            with conn.cursor() as cur:
-                if has_filters:
-                    cur.execute("SET LOCAL hnsw.iterative_scan = relaxed_order;")
-                cur.execute(sql, params)
-                return list(cur.fetchall())
+    with tracer.start_as_current_span("postgres_hybrid_rrf") as span:
+        span.set_attribute("doc_type", doc_type or "ALL")
+        span.set_attribute("scheme_name", scheme_name or "ALL")
+        t0 = time.perf_counter()
+        with get_db_conn() as conn:
+            with conn.transaction():
+                with conn.cursor() as cur:
+                    if has_filters:
+                        cur.execute("SET LOCAL hnsw.iterative_scan = relaxed_order;")
+                    cur.execute(sql, params)
+                    rows = list(cur.fetchall())
+        rrf_ms = round((time.perf_counter() - t0) * 1000, 2)
+        span.set_attribute("rrf_ms", rrf_ms)
+        span.set_attribute("candidate_count", len(rows))
+        logger.info("postgres_hybrid_rrf", doc_type=doc_type, scheme_name=scheme_name, candidate_count=len(rows), duration_ms=rrf_ms)
+        return rows
 
 
 def _sigmoid(logit: float) -> float:
@@ -231,9 +253,14 @@ def retrieve_documents(
     if not candidates:
         return [], True
 
-    reranker = _get_cross_encoder()
-    pairs = [(query, row.get("child_content") or row["content"][:2000]) for row in candidates]
-    raw_scores = reranker.predict(pairs)
+    with tracer.start_as_current_span("cross_encoder_rerank") as span:
+        t0 = time.perf_counter()
+        reranker = _get_cross_encoder()
+        pairs = [(query, row.get("child_content") or row["content"][:2000]) for row in candidates]
+        raw_scores = reranker.predict(pairs)
+        rerank_ms = round((time.perf_counter() - t0) * 1000, 2)
+        span.set_attribute("rerank_ms", rerank_ms)
+        logger.info("cross_encoder_rerank", candidates=len(pairs), duration_ms=rerank_ms)
 
     # Deduplicate by parent_id, keeping the highest Cross-Encoder score per parent page
     best_by_parent: dict[int, RetrievalResult] = {}

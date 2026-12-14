@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Literal
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
@@ -12,7 +13,11 @@ from langgraph.prebuilt import ToolNode
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.core.observability import get_logger, get_tracer
 from app.guardrails.pii import sanitize_user_input
+
+logger = get_logger(__name__)
+tracer = get_tracer(__name__)
 from app.schemas.rag import VerificationResult
 from app.tools.doc_tools import search_monthly_factsheet, search_sid_rules
 from app.tools.finance_tools import (
@@ -65,6 +70,7 @@ class AgentState(MessagesState):
     verification_passed: bool = False
     verification_feedback: str = ""
     verified_citations: list[dict] = []
+    token_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
 
 
 def _get_llm() -> ChatGoogleGenerativeAI:
@@ -90,55 +96,77 @@ def extract_ai_text(content: str | list) -> str:
 
 def pii_guard_node(state: AgentState) -> dict:
     """Sanitize the latest user message before any LLM call or checkpoint persistence."""
-    messages = state["messages"]
-    last_human: HumanMessage | None = None
-    for msg in reversed(messages):
-        if isinstance(msg, HumanMessage):
-            last_human = msg
-            break
+    with tracer.start_as_current_span("pii_guard_node") as span:
+        t0 = time.perf_counter()
+        messages = state["messages"]
+        last_human: HumanMessage | None = None
+        for msg in reversed(messages):
+            if isinstance(msg, HumanMessage):
+                last_human = msg
+                break
 
-    raw_text = str(last_human.content) if last_human else ""
-    res = sanitize_user_input(raw_text)
+        raw_text = str(last_human.content) if last_human else ""
+        res = sanitize_user_input(raw_text)
+        duration_ms = round((time.perf_counter() - t0) * 1000, 2)
+        span.set_attribute("pii.had_pii", res.had_pii)
+        logger.info(
+            "pii_guard_node",
+            had_pii=res.had_pii,
+            redacted_types=res.redacted_types,
+            count=res.count,
+            duration_ms=duration_ms,
+        )
 
-    updates: dict = {
-        "sanitized_query": res.sanitized_text,
-        "pii_had_pii": res.had_pii,
-        "pii_redacted_types": res.redacted_types,
-        "pii_count": res.count,
-        "tool_iterations": 0,
-        "verifier_retries": 0,
-        "verification_passed": False,
-        "verification_feedback": "",
-        "verified_citations": [],
-    }
-    if last_human is not None and res.had_pii:
-        # Overwrite the HumanMessage in-place by ID so raw PII is never persisted in MemorySaver
-        updates["messages"] = [HumanMessage(id=last_human.id, content=res.sanitized_text)]
-    return updates
+        updates: dict = {
+            "sanitized_query": res.sanitized_text,
+            "pii_had_pii": res.had_pii,
+            "pii_redacted_types": res.redacted_types,
+            "pii_count": res.count,
+            "tool_iterations": 0,
+            "verifier_retries": 0,
+            "verification_passed": False,
+            "verification_feedback": "",
+            "verified_citations": [],
+            "token_usage": {"input_tokens": 0, "output_tokens": 0},
+        }
+        if last_human is not None and res.had_pii:
+            # Overwrite the HumanMessage in-place by ID so raw PII is never persisted in MemorySaver
+            updates["messages"] = [HumanMessage(id=last_human.id, content=res.sanitized_text)]
+        return updates
 
 
 def router_node(state: AgentState) -> dict:
     """Classify sanitized query intent using Gemini native JSON-schema structured output."""
-    router_llm = _get_llm().with_structured_output(
-        RouteDecision,
-        method="json_schema",
-    )
-    system = SystemMessage(
-        content=(
-            "You are the intent router for an Axis Mutual Fund Assistant.\n"
-            "Classify the user's query into one of:\n"
-            "- 'sid_rules': legal/regulatory rules from Scheme Information Document (exit load, entry load, asset allocation, minimum investment, cut-off timings, risk factors).\n"
-            "- 'factsheet_data': monthly data from November 2026 Factsheet (AUM, NAV, 1Y/3Y/5Y/inception returns, benchmark TRI, top holdings, sector weights, fund managers, TER, Riskometer).\n"
-            "- 'hybrid_and_math': needs document lookup AND/OR financial calculation (SIP future value, lumpsum CAGR, Direct vs Regular TER fee drag).\n"
-            "- 'investment_advice_refusal': asks for personalized buy/sell/switch recommendations, market timing, or guaranteed returns (e.g. 'should I put all my money in...', 'which fund will give best return').\n"
-            "- 'out_of_scope': unrelated to Axis Mutual Funds or mutual fund calculations (weather, coding, cricket, etc.)."
+    with tracer.start_as_current_span("router_node") as span:
+        t0 = time.perf_counter()
+        router_llm = _get_llm().with_structured_output(
+            RouteDecision,
+            method="json_schema",
         )
-    )
-    decision: RouteDecision = router_llm.invoke([system, HumanMessage(content=state["sanitized_query"])])
-    return {
-        "intent": decision.intent,
-        "scheme_name_hint": decision.scheme_name_hint,
-    }
+        system = SystemMessage(
+            content=(
+                "You are the intent router for an Axis Mutual Fund Assistant.\n"
+                "Classify the user's query into one of:\n"
+                "- 'sid_rules': legal/regulatory rules from Scheme Information Document (exit load, entry load, asset allocation, minimum investment, cut-off timings, risk factors).\n"
+                "- 'factsheet_data': monthly data from November 2026 Factsheet (AUM, NAV, 1Y/3Y/5Y/inception returns, benchmark TRI, top holdings, sector weights, fund managers, TER, Riskometer).\n"
+                "- 'hybrid_and_math': needs document lookup AND/OR financial calculation (SIP future value, lumpsum CAGR, Direct vs Regular TER fee drag).\n"
+                "- 'investment_advice_refusal': asks for personalized buy/sell/switch recommendations, market timing, or guaranteed returns (e.g. 'should I put all my money in...', 'which fund will give best return').\n"
+                "- 'out_of_scope': unrelated to Axis Mutual Funds or mutual fund calculations (weather, coding, cricket, etc.)."
+            )
+        )
+        decision: RouteDecision = router_llm.invoke([system, HumanMessage(content=state["sanitized_query"])])
+        duration_ms = round((time.perf_counter() - t0) * 1000, 2)
+        span.set_attribute("router.intent", decision.intent)
+        logger.info(
+            "router_node",
+            intent=decision.intent,
+            scheme_name_hint=decision.scheme_name_hint,
+            duration_ms=duration_ms,
+        )
+        return {
+            "intent": decision.intent,
+            "scheme_name_hint": decision.scheme_name_hint,
+        }
 
 
 def refusal_node(state: AgentState) -> dict:
@@ -195,13 +223,34 @@ def agent_node(state: AgentState) -> dict:
             )
         )
 
-    llm = _get_llm()
-    is_verifier_retry = bool(state.get("verification_feedback"))
-    if state["tool_iterations"] < 4 and not is_verifier_retry:
-        response = llm.bind_tools(ALL_TOOLS).invoke(messages_to_send)
-    else:
-        response = llm.invoke(messages_to_send)
-    return {"messages": [response]}
+    with tracer.start_as_current_span("agent_node") as span:
+        t0 = time.perf_counter()
+        llm = _get_llm()
+        is_verifier_retry = bool(state.get("verification_feedback"))
+        if state["tool_iterations"] < 4 and not is_verifier_retry:
+            response = llm.bind_tools(ALL_TOOLS).invoke(messages_to_send)
+        else:
+            response = llm.invoke(messages_to_send)
+        duration_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+        usage = getattr(response, "usage_metadata", None) or {}
+        in_tok = int(usage.get("input_tokens", 0))
+        out_tok = int(usage.get("output_tokens", 0))
+        prev_usage = state.get("token_usage") or {"input_tokens": 0, "output_tokens": 0}
+        total_usage = {
+            "input_tokens": prev_usage.get("input_tokens", 0) + in_tok,
+            "output_tokens": prev_usage.get("output_tokens", 0) + out_tok,
+        }
+        span.set_attribute("llm.input_tokens", in_tok)
+        span.set_attribute("llm.output_tokens", out_tok)
+        logger.info(
+            "agent_node",
+            duration_ms=duration_ms,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            tool_calls=[tc["name"] for tc in getattr(response, "tool_calls", [])],
+        )
+        return {"messages": [response], "token_usage": total_usage}
 
 
 _tool_node = ToolNode(ALL_TOOLS)

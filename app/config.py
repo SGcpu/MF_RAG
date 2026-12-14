@@ -23,6 +23,12 @@ class Settings(BaseSettings):
     cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     rerank_abstention_threshold: float = 0.15
 
+    # Redis & Enterprise Controls
+    redis_url: str = "redis://localhost:6379/0"
+    semantic_cache_threshold: float = 0.96
+    semantic_cache_ttl_seconds: int = 86400
+    idempotency_ttl_seconds: int = 3600
+
 
 @lru_cache
 def get_settings() -> Settings:
